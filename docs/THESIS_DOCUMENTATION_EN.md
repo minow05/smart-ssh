@@ -2,8 +2,8 @@
 
 **Thesis Title:** *Design and Implementation of Remote File Resource Access System using Raspberry Pi Platform*  
 **Academic Degree:** Bachelor of Science in Computer Engineering / Software Engineering  
-**Target Platform:** Raspberry Pi Server (Raspberry Pi OS / Debian Linux) & Cross-Platform Client (`smart-ssh`)  
-**Programming Language & Standard:** C++20 | CMake | Clang (`clang-cl` / `clang++`) | GoogleTest  
+**Target Platform:** Raspberry Pi Server (Raspberry Pi OS / Debian Linux) & Cross-Platform Client (`smart-ssh`, primary verification on Windows)  
+**Programming Language & Standard:** C++20 | CMake (3.16+) | MSVC / Clang / GCC | GoogleTest (v1.14.0)  
 **Document Language:** English  
 
 ---
@@ -171,71 +171,76 @@ The client application is implemented in clean C++20, utilizing a strictly decou
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 3.1 Single-Host Binding Model
+### 3.1 Single-Host Binding Model & Setup Wizard
 Unlike standard multi-host SSH connection utilities, `smart-ssh` enforces a **Single-Host Binding Model**:
-1. **First-Run Setup Wizard (`installer::setup_wizard`)**: If `smartssh_config.cfg` is missing or `is_configured = false`, the application enters an interactive setup wizard that asks for the target host IP/address, SSH username, SSH port, identity file path, and storage share aliases.
-2. **Automated Key Setup (`core::key_manager`)**: The wizard invokes `ssh-keygen -t ed25519` to generate an asymmetric key pair locally (if none exists) and deploys the public key to the remote Pi via `ssh-copy-id`.
-3. **Persistent Binding Configuration (`core::configuration`)**: The host configuration is saved to `smartssh_config.cfg`. All subsequent launches directly load this configuration without prompting the user.
-4. **Configuration Reset**: Users can reset application state via **Settings → Reset Configuration**, which deletes the local configuration file and returns the client to setup state without modifying remote Raspberry Pi files.
+1. **First-Run Setup Wizard (`installer::setup_wizard`)**: If `smartssh_config.cfg` is missing or `is_configured = false`, the application launches a 3-step interactive onboarding wizard asking for the Raspberry Pi address/IP and username:
+   - **Step 1 – SSH Key Authentication Setup (`core::key_manager`)**: Generates a local `ed25519` key pair (`ssh-keygen -t ed25519`) if not already present and deploys the public key (`ssh-copy-id` on Unix or inline `ssh ... sh -c` on Windows). If deployment fails (e.g. account does not exist yet on the Raspberry Pi), the wizard offers automated remote user provisioning (`provision_remote_user()` via `create_user.sh` with an inline fallback).
+   - **Step 2 – Connection Verification (`core::connection_manager`)**: Tests TCP reachability (`Test-NetConnection` on Windows, `nc -z -w 3` on Unix).
+   - **Step 3 – Built-in Samba Network Drive Mounting (`core::system_operations`)**: Directly offers to mount both the private Home share (`<username>`) and Shared drive (`shared`), reusing the Samba password if entered during provisioning or falling back to cached OS credentials.
+2. **Persistent Binding Configuration (`core::configuration` & `core::ssh_config`)**: Saves settings to `smartssh_config.cfg` (`%APPDATA%\SmartSSH\` on Windows or `~/.config/smartssh/` on Linux/macOS) and synchronizes the native OpenSSH `~/.ssh/config` file. All subsequent launches automatically load the bound host without prompting.
+3. **Configuration Reset**: Users can reset application state via **Settings → Reset Configuration & Re-run Setup Wizard**, which deletes only the local configuration file and re-launches the wizard without modifying remote Raspberry Pi files.
 
 ### 3.2 Presentation Layer (`ui/`)
-* **`ui/terminal.cpp`**: Implements non-canonical raw terminal input reading (`read_key_immediate()`) on POSIX (via `termios`) and Windows (via `_getch()`). Implements terminal clearing (`clear_screen()`) and exit key waits (`wait_for_key()`).
-* **`ui/menu.cpp`**: Renders interactive terminal menus with ANSI color escape codes and clean menu choices.
-* **`ui/cli/cli_app.cpp`**: Controls menu option selection and routes execution to feature modules. Flushes terminal output after each action choice.
+* **`ui/terminal.cpp`**: Implements non-canonical raw terminal input reading (`read_key_immediate()`) and masked password prompts (`prompt_password()`) on POSIX (`termios`) and Windows (`_getch()`), along with screen clearing and ANSI color support.
+* **`ui/menu.cpp`**: Renders interactive terminal menus with ANSI color escape codes and `std::function`-based item callbacks.
+* **`ui/cli/cli_app.cpp`**: Drives the main menu loop, displays connection status (`ONLINE` / `OFFLINE`), routes to interactive SSH shell, Samba storage manager, resource monitor, and settings menu (including host details inspection, remote user provisioning, and configuration reset).
 
-### 3.3 Application Core Layer (`core/`)
-* **`core::application`**: Main orchestrator managing application startup, first-run wizard detection, main menu event loops, and clean termination.
-* **`core::configuration`**: Serializes and deserializes host binding parameters (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`).
-* **`core::connection_manager`**: Executes remote shell commands over OpenSSH child processes (`exec_command()`) and provides interactive TTY terminal passthrough (`connect_interactive()`).
-* **`core::key_manager`**: Automates Ed25519 SSH key pair generation and public key copying.
+### 3.3 Application Core (`core/`) & Utilities (`utils/`)
+* **`core::application`**: Main orchestrator managing initialization, configuration loading, first-run wizard detection, session binding, and reset.
+* **`core::configuration`**: Serializes, loads, and resets host binding parameters (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`, `custom_settings`).
+* **`core::connection_manager`**: Initializes `active_session` (`establish_session()`), checks TCP port availability (`test_connection()`), and starts interactive OpenSSH TTY sessions (`start_interactive_shell()`).
+* **`core::key_manager`**: Automates Ed25519 key listing and generation, cross-platform public key deployment (`deploy_public_key()`), and remote user provisioning (`provision_remote_user()`).
 * **`core::ssh_config`**: Interoperability parser and generator for system OpenSSH configuration files (`~/.ssh/config`).
-* **`core::system_operations`**: Maps Windows UNC paths (`\\<IP>\<share>`) and launches native OS file explorers (`explorer.exe`, `xdg-open`, `open`).
+* **`core::system_operations`**: Queries remote disk space (`df -h /`) and quotas (`quota -u` with `du -sh` fallback), resolves Samba host aliases (`resolve_samba_host()`), and implements cross-platform Samba mount lookup, mounting, unmounting, and opening (`get_mounted_samba_path()`, `mount_samba_share()`, `unmount_samba_share()`, `open_samba_share()`).
+* **`utils::exec`**: Cross-platform subprocess execution (`run_command()` via `_popen`/`popen`, `run_interactive()` via `std::system`, and `has_command()` via `where`/`which`).
 
 ### 3.4 Feature Modules (`modules/`)
-* **`modules::file_manager`**: Handles remote directory listing (`ls -la`), directory creation (`mkdir`), remote file deletion (`rm -rf`), file upload/download shortcuts (`scp`), and SMB network drive opening.
-* **`modules::process_manager`**: Inspects running Docker containers (`docker ps -a`), streams container logs (`docker logs`), triggers container lifecycle controls (`start`, `stop`, `restart`), and checks systemd units.
-* **`modules::resource_monitor`**: Gathers hardware metrics including CPU workload (`ps aux`), memory consumption (`free -h`), disk partition utilization (`df -h`), and POSIX disk quota limits (`quota -u`).
+* **`modules::file_manager`**: Network Storage Manager for Samba shares — opens and auto-mounts the private Home drive (`<username>`) and Shared drive (`shared`), prompts for Samba credentials when needed, and provides explicit Mount/Remount and Unmount actions.
+* **`modules::resource_monitor`**: Gathers hardware telemetry including CPU workload (`ps aux`), memory consumption (`free -h`), disk partition utilization (`df -h /`), and POSIX disk quota limits (`quota -u` with `du -sh` fallback).
+* **`modules::process_manager`**: Service and container module compiled into `smart_ssh_modules` for inspecting Docker containers (`docker ps -a`, fallback `systemctl status`), fetching container logs (`docker logs --tail 50`), and controlling container lifecycle (`start`, `stop`, `restart`).
 
 ---
 
 ## 4. Multiplatform Design & Implementation
 
-`smart-ssh` is written in standard C++20 with platform-specific abstraction branches:
+`smart-ssh` is implemented in portable C++20 without third-party runtime dependencies (relying on the C++20 STL and native OS libraries: `mpr` and `shell32` on Windows, POSIX `termios`/`unistd` on Linux/macOS). Windows served as the primary development and full runtime verification environment, while OS-specific operations are isolated into conditional compilation branches for Linux and macOS:
 
 ### 4.1 Platform Abstractions
 
-| Component | Windows Implementation | Linux / macOS Implementation |
-| :--- | :--- | :--- |
-| **Instant Key Reading** | `_getch()` from `<conio.h>` | `tcgetattr()` / `tcsetattr()` with `termios` raw mode |
-| **Terminal Clearing** | ANSI `\033[2J\033[1;1H` + Windows Console Mode | ANSI escape code `\033[2J\033[1;1H` |
-| **Process Execution** | `_popen()` / `_pclose()` via `utils::exec` | `popen()` / `pclose()` via `utils::exec` |
-| **Network Storage Manager**| Windows UNC paths (`\\<IP>\<share>`) via `ShellExecuteW` | Native SMB URL schemes (`smb://<IP>/<share>`) via `xdg-open` / `open` |
+| Component | Windows Implementation | Linux Implementation | macOS Implementation |
+| :--- | :--- | :--- | :--- |
+| **Key / Password Input** | `_getch()` from `<conio.h>` | `tcgetattr()` / `tcsetattr()` (`<termios.h>`) | `tcgetattr()` / `tcsetattr()` (`<termios.h>`) |
+| **TCP Port Check** | PowerShell `Test-NetConnection` | `nc -z -w 3` | `nc -z -w 3` |
+| **Process Execution** | `_popen()` / `_pclose()`, `where` | `popen()` / `pclose()`, `which` | `popen()` / `pclose()`, `which` |
+| **Samba Share Mounting** | WinAPI `mpr`: `WNetAddConnection2A` (`CONNECT_UPDATE_PROFILE`), automatic drive letter assignment (`M:`/`S:`, fallback `Z:`–`E:`), `ERROR_SESSION_CREDENTIAL_CONFLICT` handling | User-space GVFS: `gio mount smb://<host>/<share>` (`/run/user/<uid>/gvfs/...`) | AppleScript: `osascript -e 'mount volume "smb://..."'` (`/Volumes/<share>`) |
+| **Samba Unmounting** | `WNetCancelConnection2A` | `gio mount -u` | `umount` |
+| **Opening Shares** | `ShellExecuteA` (`shell32`), fallback to `explorer.exe` and UNC path (`\\<host>\<share>`) | `xdg-open` (GVFS path or `smb://...`) | `open` (`/Volumes/...` or `smb://...`) |
 
 ### 4.2 Portable Codebase Structure
-The build system uses CMake target abstractions (`smart_ssh_utils`, `smart_ssh_core`, `smart_ssh_ui`, `smart_ssh_installer`, `smart_ssh_modules`, `smart-ssh`), allowing compilation on Windows MSVC/ClangCL, Linux GCC/Clang, and macOS Apple Clang.
+The CMake (3.16+) build system defines modular static libraries (`smart_ssh_utils`, `smart_ssh_core`, `smart_ssh_ui`, `smart_ssh_installer`, `smart_ssh_modules`) linked into the `smart-ssh` executable, with strict compiler warning flags (`/W4 /permissive-` on MSVC, `-Wall -Wextra -Wpedantic` on GCC/Clang) and optional `clang-tidy` integration.
 
 ---
 
-## 5. Standalone Single-Binary Release Build Procedures
+## 5. Release Build Procedures
 
-To produce clean, self-contained Release executables without external debug symbol files (`.pdb` files on Windows), use the following platform-specific build instructions.
+All compiled binaries are directed into the `out/` subdirectory of the build tree (`CMAKE_RUNTIME_OUTPUT_DIRECTORY`).
 
-### 5.1 Windows Build (Standalone `.exe` without `.pdb`)
-Using Visual Studio 2022 Command Prompt or PowerShell with ClangCL / MSVC:
+### 5.1 Windows Build
+Using Visual Studio 2022 Command Prompt or PowerShell with MSVC / ClangCL:
 
 ```powershell
-# 1. Configure Release build directory with ClangCL toolset
-cmake -B build_release -S . -G "Visual Studio 17 2022" -T ClangCL -DCMAKE_BUILD_TYPE=Release
+# 1. Configure Release build directory
+cmake -B build_release -S . -DCMAKE_BUILD_TYPE=Release
 
-# 2. Compile standalone Release binary
+# 2. Build Release binary
 cmake --build build_release --config Release
 
 # 3. Output Binary Location:
-# build_release\out\Release\smart-ssh.exe
+# build_release\out\smart-ssh.exe
 ```
 
 > [!NOTE]
-> The resulting executable `smart-ssh.exe` contains all compiled code statically linked against C++ runtime libraries and requires no external `.pdb` or `.dll` files for deployment.
+> `smart-ssh.exe` statically links all internal project modules (`smart_ssh_*`) and links Windows system libraries (`shell32`, `mpr`). Test builds use the shared CRT (`gtest_force_shared_crt ON`).
 
 ### 5.2 Linux Build (Single Binary)
 On Debian / Ubuntu / Raspberry Pi OS:
@@ -287,11 +292,11 @@ strip build_release/out/smart-ssh
 The project incorporates GoogleTest (`gtest`) framework unit and regression tests paired with an **SSH Stub Environment (`tests::ssh_stub`)**:
 
 ```
-[==========] Running 31 tests from 11 test suites ran. (2023 ms total)
-[  PASSED  ] 31 tests.
+[==========] Running 32 tests from 11 test suites.
+[  PASSED  ] 32 tests.
 ```
 
-### Test Suite Summary (11 Test Suites)
+### Test Suite Summary (11 Test Suites, 32 Tests)
 * **`FunctionalModuleTest` (4 tests)**: Verifies CPU/RAM monitoring, disk formatting, POSIX disk quota parsing, and the full application lifecycle.
 * **`SSHStubEnvironmentTest` (5 tests)**: Simulates SSH server responses (stubbing) for disk space, Docker containers, user quotas, and directory file listings.
 * **`SmartSSHConfigurationTest` (1 test)**: Verifies saving, loading, and resetting configuration files.
@@ -301,5 +306,5 @@ The project incorporates GoogleTest (`gtest`) framework unit and regression test
 * **`CoreUnitConfigurationTest` (3 tests)**: Verifies default state, saving valid data, and reset cleanup.
 * **`CoreUnitSSHConfigTest` (2 tests)**: Verifies adding, updating, and querying SSH configuration entries.
 * **`CoreUnitKeyManagerTest` (2 tests)**: Verifies `.ssh` path resolution and local key enumeration.
-* **`CoreUnitSystemOperationsTest` (2 tests)**: Verifies command formatting for remote disk and quota checks.
+* **`CoreUnitSystemOperationsTest` (3 tests)**: Verifies command formatting for remote disk and quota checks, plus Samba host resolution and mount lookup (`ResolveSambaHostAndMountLookup`).
 * **`UtilsUnitExecTest` (4 tests)**: Verifies shell command execution, exit codes, and system tool availability.

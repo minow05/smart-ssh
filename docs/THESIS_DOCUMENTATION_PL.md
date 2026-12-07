@@ -2,8 +2,8 @@
 
 **Tytuł pracy inżynierskiej:** *Projekt i implementacja zdalnego dostępu do prywatnych zasobów plikowych z wykorzystaniem platformy Raspberry Pi*  
 **Kierunek / Specjalność:** Informatyka / Inżynieria Oprogramowania  
-**Platforma docelowa:** Serwer Raspberry Pi (Raspberry Pi OS / Debian Linux) oraz Wieloplatformowy Klient (`smart-ssh`)  
-**Język i standard:** C++20 | CMake | Clang (`clang-cl` / `clang++`) | GoogleTest  
+**Platforma docelowa:** Serwer Raspberry Pi (Raspberry Pi OS / Debian Linux) oraz Wieloplatformowy Klient (`smart-ssh`, główna weryfikacja w środowisku Windows)  
+**Język i standard:** C++20 | CMake (3.16+) | MSVC / Clang / GCC | GoogleTest (v1.14.0)  
 **Język dokumentu:** Polski  
 
 ---
@@ -171,71 +171,76 @@ Aplikacja kliencka została napisana w czystym standardzie C++20 w oparciu o wie
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 3.1 Model Wiązania z Jednym Hostem (Single-Host Binding Model)
+### 3.1 Model Wiązania z Jednym Hostem (Single-Host Binding Model) i Kreator Konfiguracji
 W przeciwieństwie do ogólnych menedżerów połączeń SSH, program `smart-ssh` realizuje dedykowany **Model Wiązania z Jednym Hostem**:
-1. **Kreator Pierwszego Uruchomienia (`installer::setup_wizard`)**: Jeśli plik `smartssh_config.cfg` nie istnieje lub opcja `is_configured = false`, aplikacja uruchamia interaktywny kreator konfigurujący adres IP serwera, nazwę użytkownika SSH, port SSH, ścieżkę klucza oraz nazwy udziałów sieciowych.
-2. **Automatyczne Generowanie Kluczy (`core::key_manager`)**: Kreator uruchamia komendę `ssh-keygen -t ed25519` w celu lokalnego wygenerowania pary kluczy asymetrycznych (jeśli nie istnieją), a następnie wysyła klucz publiczny na Raspberry Pi za pomocą `ssh-copy-id`.
-3. **Trwała Konfiguracja Wiązania (`core::configuration`)**: Ustawienia zostają zapisane w pliku `smartssh_config.cfg`. Każde kolejne uruchomienie programu automatycznie wczytuje zapisanego hosta bez pytania użytkownika.
-4. **Reset Konfiguracji**: Użytkownik może zresetować stan aplikacji poprzez opcję **Settings → Reset Configuration**, co usuwa lokalny plik konfiguracyjny i przywraca stan początkowy bez jakiejkolwiek ingerencji w pliki na serwerze Raspberry Pi.
+1. **Kreator Pierwszego Uruchomienia (`installer::setup_wizard`)**: Jeśli plik `smartssh_config.cfg` nie istnieje lub opcja `is_configured = false`, aplikacja uruchamia 3-etapowy, interaktywny kreator pobierający adres/IP serwera Raspberry Pi oraz nazwę użytkownika:
+   - **Krok 1 – Autoryzacja kluczami SSH (`core::key_manager`)**: Kreator generuje lokalną parę kluczy `ed25519` (`ssh-keygen -t ed25519`, jeśli jeszcze nie istnieje) i wdraża klucz publiczny na serwer (`ssh-copy-id` na Unix lub bezpośrednie polecenie `ssh ... sh -c` na Windows). W razie niepowodzenia wdrożenia (np. brak konta na Raspberry Pi) proponuje automatyczne zdalne utworzenie użytkownika (`provision_remote_user()` z użyciem skryptu `create_user.sh` i zapasowym poleceniem inline).
+   - **Krok 2 – Weryfikacja połączenia (`core::connection_manager`)**: Test osiągalności portu TCP (`Test-NetConnection` na Windows, `nc -z -w 3` na Unix).
+   - **Krok 3 – Wbudowane montowanie udziałów sieciowych Samba (`core::system_operations`)**: Kreator bezpośrednio proponuje zamontowanie obu udziałów sieciowych — prywatnego katalogu domowego (`<username>`) oraz udziału współdzielonego (`shared`) — z automatycznym wykorzystaniem hasła podanego przy ewentualnym provisioningu użytkownika lub poświadczeń zapisanych w systemie operacyjnym.
+2. **Trwała Konfiguracja Wiązania (`core::configuration` i `core::ssh_config`)**: Ustawienia zostają zapisane w lokalnym pliku `smartssh_config.cfg` (`%APPDATA%\SmartSSH\` w Windows lub `~/.config/smartssh/` w Linux/macOS) oraz zsynchronizowane ze standardowym plikiem OpenSSH `~/.ssh/config`. Każde kolejne uruchomienie programu automatycznie wczytuje zapisanego hosta bez pytania użytkownika.
+3. **Reset Konfiguracji**: Użytkownik może zresetować stan aplikacji poprzez opcję **Settings → Reset Configuration & Re-run Setup Wizard**, co usuwa lokalny plik konfiguracyjny i uruchamia kreator ponownie bez jakiejkolwiek ingerencji w pliki na serwerze Raspberry Pi.
 
 ### 3.2 Warstwa Prezentacji (`ui/`)
-* **`ui/terminal.cpp`**: Realizuje niekanoniczny, natychmiastowy odczyt klawiszy (`read_key_immediate()`) w systemach POSIX (`termios`) oraz Windows (`_getch()`). Odpowiada za czyszczenie ekranu (`clear_screen()`) i oczekiwanie na klawisz powrotu (`wait_for_key()`).
-* **`ui/menu.cpp`**: Generuje interaktywne menu konsolowe z kolorowaniem ANSI.
-* **`ui/cli/cli_app.cpp`**: Steruje wyborem opcji w menu i przekazuje wykonanie do modułów funkcjonalnych. Czyści ekran terminala po dokonaniu wyboru.
+* **`ui/terminal.cpp`**: Realizuje niekanoniczny, natychmiastowy odczyt klawiszy (`read_key_immediate()`) oraz maskowanie wpisywanych haseł (`prompt_password()`) w systemach POSIX (`termios`) i Windows (`_getch()`). Odpowiada za czyszczenie ekranu (`clear_screen()`) i obsługę kolorów ANSI.
+* **`ui/menu.cpp`**: Generuje interaktywne menu konsolowe z kolorowaniem ANSI i obsługą akcji przekazywanych przez `std::function`.
+* **`ui/cli/cli_app.cpp`**: Steruje główną pętlą aplikacji, wyświetla status połączenia (`ONLINE` / `OFFLINE`), obsługuje terminal SSH, menedżer udziałów Samba, monitor zasobów oraz menu ustawień (w tym podgląd konfiguracji, zdalne tworzenie nowych użytkowników i reset konfiguracji).
 
-### 3.3 Warstwa Rdzenia Aplikacji (`core/`)
-* **`core::application`**: Główny kontroler zarządzający cyklem życia aplikacji, detekcją kreatora oraz pętlą zdarzeń menu.
-* **`core::configuration`**: Obsługuje zapis i odczyt parametrów wiązania hosta (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`).
-* **`core::connection_manager`**: Wykonuje komendy zdalne w procesie potomnym OpenSSH (`exec_command()`) oraz zapewnia interaktywny tryb TTY (`connect_interactive()`).
-* **`core::key_manager`**: Automatyzuje proces generowania i kopiowania kluczy Ed25519.
+### 3.3 Warstwa Rdzenia Aplikacji (`core/`) i Narzędzi (`utils/`)
+* **`core::application`**: Główny kontroler zarządzający inicjalizacją aplikacji, wczytaniem konfiguracji, detekcją pierwszego uruchomienia oraz resetem wiązania.
+* **`core::configuration`**: Obsługuje zapis, odczyt i reset lokalnego pliku `smartssh_config.cfg` (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`, `custom_settings`).
+* **`core::connection_manager`**: Inicjalizuje `active_session` (`establish_session()`), testuje dostępność portu TCP (`test_connection()`) i uruchamia interaktywną sesję TTY OpenSSH (`start_interactive_shell()`).
+* **`core::key_manager`**: Automatyzuje listowanie i generowanie kluczy Ed25519, wieloplatformowe wdrażanie klucza publicznego (`deploy_public_key()`) oraz zdalny provisioning nowych kont (`provision_remote_user()`).
 * **`core::ssh_config`**: Parser i generator standardowych plików konfiguracyjnych OpenSSH (`~/.ssh/config`).
-* **`core::system_operations`**: Obsługuje mapowanie ścieżek Windows UNC (`\\<IP>\<share>`) oraz wywoływanie systemowych eksploratorów plików (`explorer.exe`, `xdg-open`, `open`).
+* **`core::system_operations`**: Zapewnia zdalne zapytania dyskowe (`df -h /`, `quota -u` z fallbackiem `du -sh`), translację aliasów Samba (`resolve_samba_host()`) oraz wieloplatformowe wykrywanie, montowanie, odmontowywanie i otwieranie udziałów SMB (`get_mounted_samba_path()`, `mount_samba_share()`, `unmount_samba_share()`, `open_samba_share()`).
+* **`utils::exec`**: Warstwa wykonywania podprocesów w tle z przechwytywaniem wyjścia (`run_command()` na bazie `_popen`/`popen`), uruchamiania interaktywnego (`run_interactive()`) oraz sprawdzania obecności narzędzi w `PATH` (`has_command()`).
 
 ### 3.4 Moduły Funkcjonalne (`modules/`)
-* **`modules::file_manager`**: Zarządza zdalnymi katalogami (`ls -la`), tworzeniem katalogów (`mkdir`), usuwaniem plików (`rm -rf`), transferem plików (`scp`) oraz otwieraniem dysków sieciowych Samba.
-* **`modules::process_manager`**: Podgląd kontenerów Docker (`docker ps -a`), pobieranie logów (`docker logs`), sterowanie kontenerami (`start`, `stop`, `restart`) oraz kontrola jednostek systemd.
-* **`modules::resource_monitor`**: Odczyt telemetryczny obciążenia CPU (`ps aux`), pamięci RAM (`free -h`), zużycia dysków (`df -h`) oraz limitów kwot dyskowych POSIX (`quota -u`).
+* **`modules::file_manager`**: Menedżer pamięci sieciowej Samba (`Network Storage Manager`) — umożliwia otwieranie z automatycznym montowaniem prywatnego udziału użytkownika (`<username>`) i współdzielonego udziału (`shared`), ręczne montowanie/przemontowanie z podaniem hasła Samba lub poświadczeń OS oraz odmontowanie obu udziałów.
+* **`modules::resource_monitor`**: Odczyt telemetryczny obciążenia CPU (`ps aux`), pamięci RAM (`free -h`), zużycia dysków (`df -h /`) oraz limitów kwot dyskowych POSIX (`quota -u`, z zapasowym `du -sh`).
+* **`modules::process_manager`**: Moduł zarządzania usługami i kontenerami w bibliotece `smart_ssh_modules` — podgląd kontenerów Docker (`docker ps -a`, fallback `systemctl status`), odczyt ostatnich 50 linii logów (`docker logs --tail 50`) oraz sterowanie cyklem życia kontenerów (`start`, `stop`, `restart`).
 
 ---
 
 ## 4. Projekt Wieloplatformowy i Implementacja
 
-Aplikacja `smart-ssh` została zaimplementowana w standardzie C++20 z wykorzystaniem warstw abstrakcji dla poszczególnych systemów operacyjnych:
+Aplikacja `smart-ssh` została zaprojektowana jako przenośny kod w standardzie C++20 bez ciężkich zewnętrznych bibliotek w warstwie produkcyjnej (korzysta z STL oraz natywnych bibliotek systemowych: `mpr` i `shell32` na Windows oraz POSIX `termios`/`unistd` na Linux/macOS). Głównym środowiskiem wytwarzania, kompilacji i pełnej weryfikacji funkcjonalnej był system Windows, przy jednoczesnym odizolowaniu kodu zależnego od OS w warstwach abstrakcji dla Linuxa i macOS:
 
 ### 4.1 Abstrakcje Platformowe
 
-| Komponent | Implementacja Windows | Implementacja Linux / macOS |
-| :--- | :--- | :--- |
-| **Natychmiastowy Odczyt Klawisza** | `_getch()` z biblioteki `<conio.h>` | `tcgetattr()` / `tcsetattr()` z trybem surowym `termios` |
-| **Czyszczenie Terminala** | Kody ANSI `\033[2J\033[1;1H` + Windows Console Mode | Sekwencja sterująca ANSI `\033[2J\033[1;1H` |
-| **Wykonanie Procesu** | `_popen()` / `_pclose()` poprzez `utils::exec` | `popen()` / `pclose()` poprzez `utils::exec` |
-| **Menedżer Dysków Sieciowych**| Ścieżki Windows UNC (`\\<IP>\<share>`) z wywołaniem `ShellExecuteW` | Natywne schematy URL SMB (`smb://<IP>/<share>`) z `xdg-open` / `open` |
+| Komponent | Implementacja Windows | Implementacja Linux | Implementacja macOS |
+| :--- | :--- | :--- | :--- |
+| **Odczyt klawiszy / hasła** | `_getch()` z `<conio.h>` | `tcgetattr()` / `tcsetattr()` (`<termios.h>`) | `tcgetattr()` / `tcsetattr()` (`<termios.h>`) |
+| **Test portu TCP** | PowerShell `Test-NetConnection` | `nc -z -w 3` | `nc -z -w 3` |
+| **Wykonanie procesu** | `_popen()` / `_pclose()`, `where` | `popen()` / `pclose()`, `which` | `popen()` / `pclose()`, `which` |
+| **Montowanie udziałów SMB** | WinAPI `mpr`: `WNetAddConnection2A` (`CONNECT_UPDATE_PROFILE`), automatyczny dobór litery dysku (`M:`/`S:`, dalej `Z:`–`E:`), obsługa `ERROR_SESSION_CREDENTIAL_CONFLICT` | GVFS w przestrzeni użytkownika: `gio mount smb://<host>/<share>` (`/run/user/<uid>/gvfs/...`) | AppleScript: `osascript -e 'mount volume "smb://..."'` (`/Volumes/<share>`) |
+| **Odmontowywanie SMB** | `WNetCancelConnection2A` | `gio mount -u` | `umount` |
+| **Otwieranie udziałów** | `ShellExecuteA` (`shell32`), fallback `explorer.exe` i ścieżka UNC (`\\<host>\<share>`) | `xdg-open` (ścieżka GVFS lub `smb://...`) | `open` (ścieżka `/Volumes/...` lub `smb://...`) |
 
 ### 4.2 Struktura Przenośna CMake
-System budowania wykorzystuje celowe abstrakcje CMake (`smart_ssh_utils`, `smart_ssh_core`, `smart_ssh_ui`, `smart_ssh_installer`, `smart_ssh_modules`, `smart-ssh`), co umożliwia kompilację w środowiskach Windows MSVC/ClangCL, Linux GCC/Clang oraz macOS Apple Clang.
+System budowania (CMake 3.16+) wykorzystuje celowe biblioteki statyczne (`smart_ssh_utils`, `smart_ssh_core`, `smart_ssh_ui`, `smart_ssh_installer`, `smart_ssh_modules`) linkowane do pojedynczego pliku wykonywalnego `smart-ssh`, z rygorystycznymi flagami ostrzeżeń (`/W4 /permissive-` w MSVC, `-Wall -Wextra -Wpedantic` w GCC/Clang) oraz opcjonalnym wsparciem `clang-tidy`.
 
 ---
 
-## 5. Procedura Kompilacji Wersji Wydaniowej (Release Standalone Binary)
+## 5. Procedura Kompilacji Wersji Wydaniowej (Release)
 
-Poniższe instrukcje przedstawiają proces tworzenia pojedynczego, samowystarczalnego pliku wykonywalnego bez zewnętrznych plików symboli debugowania (pliki `.pdb` w systemie Windows).
+Wszystkie pliki wynikowe są kierowane bezpośrednio do katalogu `out/` wewnątrz katalogu budowania (`CMAKE_RUNTIME_OUTPUT_DIRECTORY`).
 
-### 5.1 Kompilacja w Systemie Windows (Plik `.exe` bez `.pdb`)
-Przykładowe wywołanie w wierszu poleceń Visual Studio 2022 lub PowerShell przy użyciu narzędzi ClangCL / MSVC:
+### 5.1 Kompilacja w Systemie Windows
+Przykładowe wywołanie w wierszu poleceń Visual Studio 2022 lub PowerShell przy użyciu narzędzi MSVC / ClangCL:
 
 ```powershell
-# 1. Konfiguracja katalogu kompilacji Release z zestawem narzędzi ClangCL
-cmake -B build_release -S . -G "Visual Studio 17 2022" -T ClangCL -DCMAKE_BUILD_TYPE=Release
+# 1. Konfiguracja katalogu kompilacji Release
+cmake -B build_release -S . -DCMAKE_BUILD_TYPE=Release
 
-# 2. Kompilacja samodzielnego pliku wykonywalnego Release
+# 2. Kompilacja pliku wykonywalnego Release
 cmake --build build_release --config Release
 
 # 3. Ścieżka Wynikowa Pliku Executable:
-# build_release\out\Release\smart-ssh.exe
+# build_release\out\smart-ssh.exe
 ```
 
 > [!NOTE]
-> Powstały plik `smart-ssh.exe` zawiera cały skompilowany kod statycznie zlinkowany z bibliotekami uruchomieniowymi C++ i nie wymaga do działania zewnętrznych plików `.pdb` ani `.dll`.
+> Plik `smart-ssh.exe` łączy statycznie wszystkie wewnętrzne moduły projektu (`smart_ssh_*`) oraz linkuje systemowe biblioteki Windows (`shell32`, `mpr`). Do uruchomienia testów GoogleTest używana jest współdzielona biblioteka uruchomieniowa CRT (`gtest_force_shared_crt ON`).
 
 ### 5.2 Kompilacja w Systemie Linux (Pojedynczy Binarny)
 W systemach Debian / Ubuntu / Raspberry Pi OS:
@@ -287,11 +292,11 @@ strip build_release/out/smart-ssh
 Projekt zawiera automatyczne testy jednostkowe i regresyjne GoogleTest (`gtest`) połączone ze środowiskiem **Atrapy Serwera SSH (`tests::ssh_stub`)**:
 
 ```
-[==========] Running 31 tests from 11 test suites ran. (2023 ms total)
-[  PASSED  ] 31 tests.
+[==========] Running 32 tests from 11 test suites.
+[  PASSED  ] 32 tests.
 ```
 
-### Podsumowanie Zestawu Testów (11 Pakietów Testowych)
+### Podsumowanie Zestawu Testów (11 Pakietów Testowych, 32 Testy)
 * **`FunctionalModuleTest` (4 testy)**: Weryfikacja monitoringu CPU/RAM, formatowania dysków, parsowania limitów kwot dyskowych POSIX oraz pełnego cyklu życia aplikacji.
 * **`SSHStubEnvironmentTest` (5 testów)**: Symulacja odpowiedzi serwera SSH (stubbing) dla dysków, procesów Docker, kwot użytkowników oraz listowania plików.
 * **`SmartSSHConfigurationTest` (1 test)**: Zapis, odczyt i reset pliku konfiguracyjnego.
@@ -301,5 +306,5 @@ Projekt zawiera automatyczne testy jednostkowe i regresyjne GoogleTest (`gtest`)
 * **`CoreUnitConfigurationTest` (3 testy)**: Domyślny stan, zapisywanie poprawnych danych i resetowanie konfiguracji.
 * **`CoreUnitSSHConfigTest` (2 testy)**: Dodawanie, modyfikacja i wyszukiwanie wpisów SSH config.
 * **`CoreUnitKeyManagerTest` (2 testy)**: Rozwiązywanie ścieżek katalogu `.ssh` i listowanie kluczy.
-* **`CoreUnitSystemOperationsTest` (2 testy)**: Formatowanie komend sprawdzania dysku i kwot.
+* **`CoreUnitSystemOperationsTest` (3 testy)**: Formatowanie komend sprawdzania dysku i kwot oraz rozwiązywanie hosta i wyszukiwanie zamontowanych udziałów Samba (`ResolveSambaHostAndMountLookup`).
 * **`UtilsUnitExecTest` (4 testy)**: Wykonywanie poleceń powłoki, weryfikacja kodów wyjścia oraz obecności narzędzi systemowych.

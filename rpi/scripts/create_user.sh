@@ -1,6 +1,6 @@
 #!/bin/bash
 # SmartSSH - Server-side User Provisioning Script for Raspberry Pi
-# Usage: sudo ./create_user.sh <username> [public_key_string] [samba_password]
+# Usage: sudo ./create_user.sh <username> [public_key_string] [samba_password] [quota_limit_gb]
 
 set -e
 
@@ -12,13 +12,14 @@ fi
 NEW_USER="$1"
 PUB_KEY="$2"
 USER_PASS="$3"
+QUOTA_LIMIT_GB="${4:-10}"
 
 if [ -z "$NEW_USER" ]; then
-    echo "Usage: sudo $0 <username> [public_key_string] [samba_password]" >&2
+    echo "Usage: sudo $0 <username> [public_key_string] [samba_password] [quota_limit_gb]" >&2
     exit 1
 fi
 
-echo "[i] Provisioning user '$NEW_USER' on Raspberry Pi..."
+echo "[i] Provisioning user '$NEW_USER' on Raspberry Pi (Quota limit: ${QUOTA_LIMIT_GB} GB)..."
 
 # 1. Create Linux user account and home directory if not exists
 if id -u "$NEW_USER" >/dev/null 2>&1; then
@@ -98,6 +99,27 @@ EOF
 
     # Reload Samba daemon
     systemctl reload smbd 2>/dev/null || systemctl restart smbd 2>/dev/null || true
+fi
+
+# 5. Configure POSIX Disk Quota (Default: 10 GB limit)
+if command -v setquota >/dev/null 2>&1; then
+    # Resolve target filesystem mount point where user home resides
+    TARGET_FS=$(df --output=target "/home/$NEW_USER" 2>/dev/null | tail -n 1)
+    [ -z "$TARGET_FS" ] && TARGET_FS="/"
+
+    # Calculate 1KB blocks: 1 GB = 1048576 1K-blocks
+    # Soft limit = QUOTA_LIMIT_GB (10 GB default), Hard limit = QUOTA_LIMIT_GB + 1 GB buffer
+    SOFT_BLOCKS=$(( QUOTA_LIMIT_GB * 1048576 ))
+    HARD_BLOCKS=$(( (QUOTA_LIMIT_GB + 1) * 1048576 ))
+
+    if setquota -u "$NEW_USER" "$SOFT_BLOCKS" "$HARD_BLOCKS" 0 0 "$TARGET_FS" 2>/dev/null; then
+        echo "[+] POSIX disk quota applied for '$NEW_USER': ${QUOTA_LIMIT_GB} GB soft / $((QUOTA_LIMIT_GB + 1)) GB hard on $TARGET_FS."
+    else
+        echo "[!] Notice: setquota could not be applied on $TARGET_FS."
+        echo "    (Ensure filesystem quota is enabled in /etc/fstab with 'usrquota' or 'tune2fs -O quota <device>')"
+    fi
+else
+    echo "[!] Notice: 'setquota' utility not found (package 'quota' not installed). Skipping quota enforcement."
 fi
 
 echo "[+] User '$NEW_USER' successfully provisioned on Raspberry Pi!"

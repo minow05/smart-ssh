@@ -1,19 +1,19 @@
 # Engineering Thesis Architecture Specification: SmartSSH
 
 **Thesis Title:** *Projekt i implementacja zdalnego dostępu do prywatnych zasobów plikowych z wykorzystaniem platformy Raspberry Pi*  
-**Platform Target:** Single-Host Client Application for Remote Raspberry Pi Resource Management  
-**Language & Build:** C++20 | CMake | Clang (`clang-cl`) | GoogleTest
+**Platform Target:** Single-Host Cross-Platform Client Application (primary verification on Windows) for Remote Raspberry Pi Resource Management  
+**Language & Build:** C++20 | CMake (3.16+) | MSVC / Clang / GCC | GoogleTest (v1.14.0)
 
 ---
 
 ## 1. Executive Summary & System Model
 
-SmartSSH is a dedicated single-host client application designed for secure remote access, storage management, process hosting, and resource monitoring on a private Raspberry Pi server.
+SmartSSH is a dedicated single-host client application designed for secure remote access, Samba network drive management, user provisioning, and resource monitoring on a private Raspberry Pi server.
 
 Unlike multi-host SSH connection managers (e.g. PuTTY, Termius), SmartSSH operates under a **Single-Host Binding Model**:
-* Upon first execution, the client enters a **Setup Wizard** to configure the target Raspberry Pi IP/address, SSH username, SSH key pair (`ed25519`), and network storage shares.
-* Once configured, the local application persists its configuration (`smartssh_config.cfg`) and directly connects to the bound Raspberry Pi host on subsequent launches without prompting the user.
-* Reconfiguration or binding to a different server is accomplished explicitly via **Settings → Reset Configuration**, which clears local client binding while leaving all remote Raspberry Pi files intact.
+* Upon first execution, the client enters a **3-Step Setup Wizard** (`installer::setup_wizard`) that configures the target Raspberry Pi address and username, generates/deploys an `ed25519` SSH key pair (with optional remote user provisioning via `create_user.sh`), verifies TCP connectivity, and **offers built-in automatic Samba network drive mounting** for both the user's private Home share (`<user>`) and the Shared drive (`shared`).
+* Once configured, the local application persists its configuration (`smartssh_config.cfg`) and synchronizes `~/.ssh/config`, directly loading the bound Raspberry Pi host on subsequent launches without prompting the user.
+* Reconfiguration or binding to a different server is accomplished explicitly via **Settings → Reset Configuration & Re-run Setup Wizard**, which clears local client binding while leaving all remote Raspberry Pi files intact.
 
 ![SmartSSH System Architecture](images/smartssh_architecture_diagram.jpg)
 
@@ -65,16 +65,21 @@ Unlike multi-host SSH connection managers (e.g. PuTTY, Termius), SmartSSH operat
 
 ### B. Application Core (`core/`)
 - **`application`**: Manages initialization, single-host configuration loading, first-run detection, session establishment, and configuration reset.
-- **`configuration`**: Handles local persistent storage of host binding parameters (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`).
-- **`connection_manager`**: Establishes `active_session`, executes background SSH commands, and handles interactive SSH TTY passthrough.
-- **`key_manager`**: Automates `ed25519` key pair generation (`ssh-keygen`) and public key deployment (`ssh-copy-id`). Private keys remain strictly external local credentials.
+- **`configuration`**: Handles local persistent storage (`smartssh_config.cfg` in `%APPDATA%\SmartSSH\` on Windows or `~/.config/smartssh/` on Unix) of host binding parameters (`host_alias`, `host_address`, `username`, `port`, `identity_file`, `is_configured`, `custom_settings`).
+- **`connection_manager`**: Initializes `active_session` (`establish_session()`), checks TCP port reachability (`test_connection()` via `Test-NetConnection` on Windows or `nc -z -w 3` on Unix), and launches interactive SSH TTY sessions (`start_interactive_shell()`).
+- **`key_manager`**: Automates `ed25519` key pair generation (`ssh-keygen`), cross-platform public key deployment (`ssh-copy-id` on Unix or inline `ssh ... sh -c` on Windows), and remote Raspberry Pi user provisioning (`provision_remote_user()` via `create_user.sh` with inline fallback). Private keys remain strictly external local credentials.
 - **`ssh_config`**: Interoperability parser and writer for OpenSSH configuration files (`~/.ssh/config`).
-- **`system_operations`**: Maps Windows UNC paths (`\\<IP>\<share>`) and triggers native file explorer shortcuts.
+- **`system_operations`**: Queries remote disk space (`df -h /`) and quotas (`quota -u` with `du -sh` fallback), resolves Samba host aliases, and implements cross-platform Samba mounting/unmounting/opening (`get_mounted_samba_path()`, `mount_samba_share()`, `unmount_samba_share()`, `open_samba_share()`):
+  - **Windows**: WinAPI `mpr` (`WNetAddConnection2A`, `WNetCancelConnection2A`, `WNetGetConnectionA`), automatic free drive letter selection (`M:` for Home, `S:` for Shared, fallback `Z:`–`E:`), `ERROR_SESSION_CREDENTIAL_CONFLICT` recovery, and `ShellExecuteA` (`shell32`, fallback to `explorer.exe` / UNC).
+  - **macOS**: `osascript` (`mount volume "smb://..."`), `/Volumes/<share>` detection, `umount`, and `open`.
+  - **Linux**: User-space GVFS via `gio mount` / `gio mount -u` (`/run/user/<uid>/gvfs/...`) and `xdg-open`.
 
-### C. Feature Modules (`modules/`)
-- **`file_manager`**: Remote directory browsing (`ls -la`), file uploads/downloads, directory creation/deletion, and Samba share shortcuts.
-- **`process_manager`**: Inspection of running Docker containers (`docker ps -a`), systemd services (`systemctl`), log retrieval (`docker logs`), and container action controls (`start`, `stop`, `restart`).
-- **`resource_monitor`**: Remote CPU/RAM utilization (`ps aux`, `free -h`), disk partition usage (`df -h`), and user storage quotas (`quota -u`).
+### C. Feature Modules (`modules/`) & Utilities (`utils/`)
+- **`file_manager`**: Network Storage Manager for Samba shares — opens and auto-mounts the user's private Home share (`<user>`) and controlled Shared share (`shared`) in the native OS file manager, prompts for Samba credentials when needed, and supports explicit Mount/Remount and Unmount operations.
+- **`resource_monitor`**: Remote CPU/RAM utilization (`ps aux`, `free -h`), disk partition usage (`df -h`), and user storage quotas (`quota -u` / `du -sh`).
+- **`process_manager`**: Service/container module compiled into `smart_ssh_modules` for inspecting Docker containers (`docker ps -a`) / systemd services (`systemctl`), retrieving logs (`docker logs --tail 50`), and controlling containers (`start`, `stop`, `restart`).
+- **`installer` (`setup_wizard`, `host_wizard`, `feature_toggle`)**: Interactive 3-step first-run onboarding wizard including built-in Samba Home & Shared drive mounting.
+- **`utils::exec`**: Cross-platform subprocess execution (`run_command()` via `_popen`/`popen`, `run_interactive()` via `std::system`, and `has_command()` via `where`/`which`).
 
 ---
 
@@ -104,6 +109,6 @@ A critical architectural property of the SmartSSH server environment is concurre
 ## 5. Testing & Verification Architecture
 
 The project integrates GoogleTest (`smart-ssh-tests`) with an isolated **SSH Stub Environment (`tests::ssh_stub`)**:
-- **31 Automated Tests across 11 Test Suites**: Validates functional modules, configuration resilience, regression scenarios, key management, and system operations.
-- **Deterministic Unit Testing**: Executes 100% offline in <200ms using mock responses for `df -h`, `docker ps`, `quota`, and `ls -la`.
+- **32 Automated Tests across 11 Test Suites**: Validates functional modules, configuration resilience, regression scenarios, key management, and system/Samba operations (`ResolveSambaHostAndMountLookup`).
+- **Deterministic Unit & Functional Testing**: Executes offline using mock responses for `df -h`, `docker ps`, `quota`, and `ls -la`.
 - **Configuration & Regression Suites**: Verifies save, load, and reset cycles, handling of spaces in paths, non-standard ports, and Samba alias resolution.
