@@ -1,0 +1,14 @@
+add_library(smartssh_installer STATIC
+    feature_toggle.cpp
+    host_wizard.cpp
+    setup_wizard.cpp
+)
+
+target_include_directories(smartssh_installer PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+target_link_libraries(smartssh_installer PUBLIC
+    smartssh_core
+    smartssh_utils
+)
