@@ -1,74 +1,82 @@
-# smart-ssh
+# smart-ssh (v2.0)
 
-**Thesis Title (PL):** *Implementacja systemu zdalnego dostępu do zasobów na platformie Raspberry Pi*  
-**Thesis Title (EN):** *Implementation of Remote Resource Access System on Raspberry Pi Platform*  
+Modular, security-first **CLI Setup Wizard**, **PC Background Daemon**, and **Raspberry Pi Ephemeral Vault Service** for automated SSH provisioning, Samba user shares, and zero-persistence password management.
 
-Cross-platform C++20 client application for secure remote file resource access, Samba network storage management, POSIX disk quota monitoring, and ZeroTier P2P VPN encrypted connectivity on Raspberry Pi host servers.
-
-![SmartSSH System Architecture](docs/images/smartssh_architecture_diagram.jpg)
+> **Note:** Version 1.0 (interactive TUI app with live terminal, live SMB browser, and resource monitor) is preserved on branch `v1-ui` / tag `v1.0-ui`.
 
 ---
 
-## 🛠️ How to Build
+## Architecture Overview
+
+SmartSSH 2.0 removes the interactive desktop/TUI management app and focuses on a clean, modular installer + services architecture (see [docs/V2_ARCHITECTURE.md](docs/V2_ARCHITECTURE.md) for the full technical & cryptographic specification):
+
+1. **`smartssh-setup` (`cli/`)** — Cross-platform C++20 Setup Wizard:
+   - **Step 1:** Generates Ed25519 SSH keys and deploys them (or auto-provisions a new RPi user via `create_user.sh`).
+   - **Step 2:** Verifies SSH connectivity to the Raspberry Pi.
+   - **Step 3:** Configures and mounts Samba network shares (`Home` & `shared`).
+   - **Step 4 (Optional):** Installs the **Ephemeral Password Manager**:
+     - Deploys `smartssh-vault-service` into a dedicated Python venv on the RPi (`~/.smartssh/venv`).
+     - Initializes a new per-user encrypted vault (or links an existing multi-device vault) and saves a local encrypted failsafe mirror (`~/.smartssh/vault.enc.bak`).
+     - Installs `smartssh-pw-daemon` locally and registers it in OS autostart (Windows Registry Run, Linux `systemd --user`, macOS `LaunchAgents`).
+2. **`smartssh-vault-service` (`rpi/service/`)** — Ephemeral Python RPi Vault Service:
+   - Invoked on demand over a one-shot SSH stdio session — **no persistent daemon, no open ports, no long-lived unlocked vault in RAM**.
+   - **Argon2id + 16-byte per-vault salt** → **AES-256-GCM** (header bound as AAD, random 12-byte nonce per write).
+   - Generates **32-character CSPRNG passwords** (guaranteed uppercase, lowercase, digits, special characters, unbiased Fisher-Yates shuffle).
+   - Atomic writes (`0600`), 3-generation backup rotation (`vault.enc.1..3`), and monotonic 64-bit versioning for safe live resync.
+3. **`smartssh-setup --daemon` (`cli/src/daemon/`)** — Cross-platform C++20 PC Background Hotkey & Auto-Type Daemon *(runs from the same binary, registered in OS autostart only when Password Manager is selected in the wizard)*.
+
+---
+
+## Repository Layout
+
+```text
+smart-ssh/
+├── cli/                  # smartssh-setup (C++20 Setup Wizard + --daemon mode, modular CMake)
+├── rpi/
+│   ├── configs/          # RPi service & Samba configuration templates
+│   ├── scripts/          # RPi provisioning & systemd watchdog scripts
+│   └── service/          # smartssh-vault-service (Python ephemeral vault + installer)
+├── tests/                # Dedicated test suite (C++ unit tests + Python vault tests)
+├── docs/
+│   └── V2_ARCHITECTURE.md
+└── CMakeLists.txt
+```
+
+---
+
+## How to Build
 
 ### Prerequisites
-- **CMake** (v3.20 or newer)
-- **C++20 Compiler**:
-  - **Windows**: Visual Studio 2022 (MSVC / ClangCL)
-  - **Linux**: GCC or Clang (`clang++`)
-  - **macOS**: Apple Clang (`clang++`)
+- **CMake** 3.16+
+- **C++20 Compiler** (MSVC / Visual Studio 2022 on Windows, GCC or Clang on Linux/macOS)
+- **Python 3.10+** (for RPi vault service & Python tests)
 
----
-
-### Windows Build Instructions
-
-#### Option A: PowerShell
+### Build Commands
 ```powershell
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release ; cmake --build build --config Release
-```
-
-#### Option B: Command Prompt (cmd.exe)
-```cmd
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release
-```
-
----
-
-### Linux & macOS Build Instructions
-
-```bash
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+# Configure & Build (Windows PowerShell)
+cmake -S . -B build
 cmake --build build --config Release
 ```
 
-*(Optional) Strip debug symbols on Linux/macOS:*
 ```bash
-strip build/out/smart-ssh
+# Configure & Build (Linux / macOS)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
 ```
 
----
-
-## 📦 Executable Locations
-
-After building, binaries are located in the `build/out/` directory:
-
-- **Main Application**:
-  - Windows: `build\out\Release\smart-ssh.exe` (or `build\out\smart-ssh.exe`)
-  - Linux / macOS: `build/out/smart-ssh`
-- **GoogleTest Suite (31 Tests)**:
-  - Windows: `build\out\smart-ssh-tests.exe`
-  - Linux / macOS: `build/out/smart-ssh-tests`
+Compiled binary is placed in `build/out/`:
+- `smartssh-setup` (`.exe` on Windows) — runs Setup Wizard by default, or background daemon via `--daemon`
 
 ---
 
-## 🧪 Running Unit & Regression Tests
+## Running Tests
 
-To run the automated 31-test GoogleTest suite:
+All C++ and Python unit tests live in [tests/](tests/) and are registered with CTest:
 
 ```powershell
-# Windows
-.\build\out\smart-ssh-tests.exe
+# Run full suite via CTest
+ctest --test-dir build -C Debug --output-on-failure
 
-# Linux / macOS
-./build/out/smart-ssh-tests
+# Or run Python RPi vault tests directly
+python -m unittest discover -s tests/rpi -v
 ```

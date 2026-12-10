@@ -25,3 +25,9 @@ CMakeFiles/
 
 # Temporary data vaults
 vault.dat
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/

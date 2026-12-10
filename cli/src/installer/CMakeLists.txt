@@ -1,6 +1,6 @@
 add_library(smartssh_installer STATIC
     feature_toggle.cpp
-    host_wizard.cpp
+    password_manager_installer.cpp
     setup_wizard.cpp
 )
 

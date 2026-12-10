@@ -21,9 +21,8 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-# 2.0 Modular Build Options
-option(BUILD_CLI "Build smartssh-setup CLI Installer" ON)
-option(BUILD_DAEMON "Build smartssh-pw-daemon PC Hotkey Daemon" ON)
+# 2.0 Build Options
+option(BUILD_CLI "Build smartssh-setup CLI & Daemon binary" ON)
 option(BUILD_TESTS "Build Unit Tests" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy analysis during build" OFF)
 
@@ -41,6 +40,7 @@ if(BUILD_CLI)
     add_subdirectory(cli)
 endif()
 
-if(BUILD_DAEMON)
-    add_subdirectory(daemon)
+if(BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

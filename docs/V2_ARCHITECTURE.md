@@ -1,102 +1,86 @@
-# SmartSSH 2.0 — Modular Architecture & Security Specification
+# SmartSSH 2.0 — Architecture & Security Specification
 
-## 1. Vision & Scope
+## 1. Overview
 
-SmartSSH 2.0 pivots from a monolithic desktop UI application (archived on branch `v1-ui`, tag `v1.0-ui`) to a **modular, cross-platform CLI Setup Wizard + Background Services + Raspberry Pi Server** architecture.
+SmartSSH 2.0 replaces the v1.0 interactive TUI management app (archived on branch `v1-ui`, tag `v1.0-ui`) with a **modular CLI Setup Wizard**, an **ephemeral Raspberry Pi Vault Service**, and an **optional PC Background Hotkey Daemon**.
 
-All core 1.0 capabilities (SSH key provisioning, RPi user creation, Samba share configuration & mounting, RPi self-healing watchdog) are preserved without the GUI, and extended with a **security-first, ephemeral Password Manager**.
-
----
-
-## 2. System Modules
-
-The CLI Setup Wizard (`smartssh-setup`) installs and configures independent modules on the PC (Windows, Linux, macOS) and Raspberry Pi:
-
-### Module 1: Core Infrastructure (from v1.0)
-- **SSH Key Provisioning:** Generates Ed25519 keypairs on the client and installs them on the RPi.
-- **User Provisioning:** Runs `create_user.sh` on the RPi to create the user account and home/shared directories.
-- **Samba & User Shares:** Configures Samba credentials and mounts the user's network share on the PC.
-- **RPi Watchdog:** Preserves systemd self-healing for `smbd`, `zerotier`, and `dnsmasq`.
-
-### Module 2: Ephemeral Password Manager (New in v2.0)
-- **PC Background Daemon (`smartssh-pw-daemon`, C++):**
-  - Registers a **global hotkey** (e.g., `Ctrl+Shift+L`).
-  - Detects the active application (`app_id` from process name / window title).
-  - Prompts for the user's **Master Password** (minimal secure prompt; never cached to disk).
-  - Executes a **one-shot ephemeral SSH call** to the RPi vault service.
-  - Injects the returned password via **Auto-Type** (simulated keystrokes, avoiding the system clipboard) and immediately zeroes all sensitive buffers in RAM.
-- **RPi Vault Service (`smartssh-vault-service`, Python + C++ crypto/helper):**
-  - Per-user encrypted vault stored at `/home/<user>/.smartssh/vault.enc` (`chmod 600`).
-  - Invoked **only on demand** via SSH forced-command or dedicated executable — **no persistent daemon, no open ports, no long-lived unlocked state**.
+All v1.0 infrastructure features (Ed25519 SSH key provisioning, automated RPi user creation, Samba user share mounting, and systemd self-healing watchdog) are preserved directly inside `smartssh-setup`.
 
 ---
 
-## 3. Security-First Ephemeral Flow
+## 2. System Components
 
-The system prioritizes **minimal attack surface** over speed. No tunnel stays open, and no vault stays unlocked in memory.
+### A. Setup Wizard (`cli/` → `smartssh-setup`, C++20)
+Launching `smartssh-setup` starts the interactive configuration wizard:
+1. **SSH Key Authentication & User Provisioning:** Generates an Ed25519 keypair, deploys the public key, or runs `create_user.sh` via admin SSH to provision a new RPi user.
+2. **Connection Verification:** Validates TCP/SSH reachability on port 22.
+3. **Samba User Shares:** Mounts the user's `Home` and global `shared` SMB shares.
+4. **Password Manager Module (Optional):**
+   - Deploys `rpi/service/` to `~/.smartssh/service/` on the RPi and installs an isolated venv (`~/.smartssh/venv`) + executable wrapper (`~/.local/bin/smartssh-vault-service`).
+   - Initializes a new encrypted vault (passing the Master Password strictly over an OS stdin pipe, never CLI arguments) or links an existing multi-device vault.
+   - Saves a local encrypted failsafe mirror (`~/.smartssh/vault.enc.bak`).
+   - Installs `smartssh-pw-daemon` locally and registers it in OS autostart (Windows Registry `HKCU\...\Run`, Linux `systemd --user`, macOS `LaunchAgents`).
+5. **Host Binding:** Saves `smartssh_config.cfg` and updates `~/.ssh/config`.
+
+### B. Ephemeral RPi Vault Service (`rpi/service/smartssh_vault_service.py`, Python 3)
+- Invoked strictly on demand via one-shot SSH (`ssh -i <key> <user>@<rpi> ~/.local/bin/smartssh-vault-service <cmd>`).
+- **No persistent daemon, no open network ports, no long-lived unlocked state in RAM.**
+- Supported commands (JSON over stdin/stdout):
+  - `init` — creates a new `SMV2` encrypted vault (v1) and returns `vault_blob`.
+  - `get-or-create` — returns existing password for `app_id`, or generates a new 32-char password, increments monotonic version, writes atomically, and returns `{ password, created, vault_version, vault_blob }`.
+  - `sync` — accepts a client `vault_blob` only if its version is strictly greater than the server's current version and it authenticates with the Master Password.
+  - `export-blob` — returns the encrypted `vault.enc` blob and current version for local mirroring / cold backups.
+
+### C. PC Background Daemon (`cli/src/daemon/` → `smartssh-setup --daemon`, C++20)
+- Built into the same `smartssh-setup` binary (`--daemon` mode) and registered in OS autostart only when the user enables the Password Manager module in the Setup Wizard.
+- Listens for a global hotkey (default `Ctrl+Shift+L`), identifies the active window (`app_id`), prompts for the Master Password, executes a one-shot ephemeral SSH call to `smartssh-vault-service get-or-create`, auto-types the password, updates the local encrypted mirror, and zeroes sensitive memory immediately.
+
+---
+
+## 3. Ephemeral Security Flow
 
 ```text
-User presses Global Hotkey (e.g., Ctrl+Shift+L)
+User presses Global Hotkey (Ctrl+Shift+L)
   │
   ▼
-[PC Service (C++)]
-  1. Reads active window / process → app_id (e.g., "firefox:github.com" or "steam")
-  2. Prompts user for Master Password (secure input, memory-locked buffer)
-  3. Opens a FRESH one-shot SSH connection (Ed25519 key auth) to RPi:
-     `ssh -i <key> <user>@<rpi> smartssh-vault get-or-create`
-  4. Writes JSON payload to SSH stdin: { "master_password": "...", "app_id": "..." }
+[smartssh-pw-daemon (PC)]
+  1. Detects active window / process → app_id
+  2. Prompts user for Master Password (never cached to disk)
+  3. Opens a FRESH one-shot SSH session (Ed25519 key auth)
+  4. Sends JSON { "master_password": "...", "app_id": "..." } via SSH stdin
   │
-  ▼  (Encrypted SSH Transport)
-[RPi Vault (Python + C++)]
-  5. Derives 256-bit key from Master Password + per-vault salt using Argon2id
-  6. Decrypts `/home/<user>/.smartssh/vault.enc` (AES-256-GCM / XChaCha20-Poly1305)
-  7. Checks if `app_id` exists:
-     - IF false: generates a 32-char CSPRNG password, encrypts & atomically writes vault
-     - IF true:  reads existing password
-  8. Writes `{ "status": "ok", "password": "...", "created": true/false }` to stdout
-  9. Zeroes master password, derived key, and plaintext vault in memory → EXITS
+  ▼  (SSHv2 Encrypted Transport)
+[smartssh-vault-service (RPi)]
+  5. Derives 256-bit key: Argon2id(master_password, 16-byte per-vault salt)
+  6. Decrypts ~/.smartssh/vault.enc (AES-256-GCM, header authenticated as AAD)
+  7. Lookup app_id:
+     - Missing → generates 32-char CSPRNG password, bumps version, writes atomically
+     - Found   → reads existing password
+  8. Outputs JSON response to stdout, zeroes key & master password buffers, EXITS
   │
-  ▼  (SSH session closes immediately — "like it wasn't even there")
-[PC Service (C++)]
- 10. Auto-types password into the focused input field
- 11. Zeroes password & master password buffers in RAM
+  ▼  (SSH session closes immediately)
+[smartssh-pw-daemon (PC)]
+  9. Auto-types password & updates local encrypted mirror (~/.smartssh/vault.enc.bak)
+ 10. Zeroes password & master password buffers in RAM
 ```
 
 ---
 
-## 4. Cryptographic Design
+## 4. Binary Vault Format (`SMV2`) & Cryptography
 
-| Component | Algorithm / Standard | Notes |
-| :--- | :--- | :--- |
-| **Transport** | SSHv2 (Ed25519) | Mutual authentication via provisioned keys; ephemeral per-request connection |
-| **Key Derivation** | Argon2id | High memory/time cost; unique 16-byte random salt per vault |
-| **Vault Encryption** | AES-256-GCM (or XChaCha20-Poly1305) | Authenticated encryption; unique random nonce on every write |
-| **Password Generation** | OS CSPRNG (`/dev/urandom` / `secrets`) | **32 characters**: guaranteed mix of uppercase (`A-Z`), lowercase (`a-z`), digits (`0-9`), and special characters (`!@#$%^&*()-_=+[]{}|;:,.<>?`), Fisher-Yates shuffled via CSPRNG |
-| **Atomic Writes** | Write temp file (`0600`) → `fsync` → atomic `rename()` | Prevents vault corruption on power loss |
-| **Multi-Device Access** | Master Password tied to RPi user | Any authorized device with an SSH key for `<user>` can unlock the same vault |
-| **Disaster Recovery / Failsafe** | Encrypted `vault.enc` mirror + offline unlock + live resync | Syncs encrypted `vault.enc` (with monotonic version counter) to authorized PCs (and optional USB/cloud). If RPi fails or is offline, the PC can unlock/recover locally and automatically push updates back to the RPi when the connection is live again (rejecting stale overwrites via version check) |
-
----
-
-## 5. Planned Repository Structure (2.0)
-
-```text
-smart-ssh/
-├── cli/                  # C++ Cross-platform CLI Setup Wizard (smartssh-setup)
-├── daemon/               # C++ PC Background Hotkey & Auto-Type Daemon (smartssh-pw-daemon)
-├── rpi/
-│   ├── scripts/          # Existing v1.0 provisioning & watchdog scripts (create_user.sh, etc.)
-│   └── service/          # Python + C++ RPi Ephemeral Vault Service (smartssh-vault-service)
-├── docs/
-│   └── V2_ARCHITECTURE.md
-└── CMakeLists.txt
-```
+| Field / Layer | Specification |
+| :--- | :--- |
+| **Header Layout** | `>4sHQIII16s12s` — Magic (`SMV2`), Format v1, Monotonic `uint64` Version, Argon2id (`t=3`, `m=65536 KiB`, `p=2`), 16-byte Salt, 12-byte Nonce |
+| **Key Derivation** | **Argon2id** with unique 16-byte random per-vault salt (blocks rainbow tables & isolates users) |
+| **Encryption & Integrity** | **AES-256-GCM** with full header bound as AAD; fresh random 12-byte nonce on every write |
+| **Password Policy** | **32 characters** via CSPRNG (`secrets`): guaranteed uppercase, lowercase, digits, special chars (`!@#$%^&*()-_=+[]{}|;:,.<>?`), Fisher-Yates shuffled |
+| **Atomicity & Rotation** | Temp file (`0600`) → `fsync` → atomic `os.replace()`; rotates `vault.enc.1..3` |
+| **Failsafe & Live Sync** | Encrypted mirror (`vault.enc.bak`) on authorized PCs; monotonic version check prevents stale overwrites during live resync |
 
 ---
 
-## 6. Implementation Phases
+## 5. Testing (`tests/`)
 
-1. **Phase 1 — Repo Cleanup & Scaffolding:** Remove v1.0 UI code from `main` (preserved in `v1-ui`), keep `rpi/` scripts, set up 2.0 CMake structure (`cli/`, `agent/`, `rpi/vault/`).
-2. **Phase 2 — RPi Vault Engine (`rpi/vault/`):** Implement Argon2id + AES-256-GCM encrypted vault, `init` and `get-or-create` commands over stdin/stdout, atomic writes, and unit tests.
-3. **Phase 3 — CLI Setup Wizard (`cli/`):** Port v1.0 SSH/Samba/user-provisioning logic into the modular CLI installer + add Module 2 (Password Manager setup & vault init).
-4. **Phase 4 — PC Hotkey & Auto-Type Agent (`agent/`):** Implement cross-platform global hotkey, active window detection, secure master password prompt, one-shot SSH invocation, and Auto-Type injection.
+All automated tests live under `tests/` and integrate with CTest:
+- **`tests/cpp/`** — C++20 unit tests covering `smartssh_utils` (`run_command_with_stdin`, `secure_zero`), `smartssh_core` (`configuration`, `ssh_config`), and `smartssh_installer` (`feature_flags`, `password_manager_installer` paths).
+- **`tests/rpi/`** — Python `unittest` suite covering the 32-char password policy, `init` + `get-or-create` lifecycle, wrong master password rejection, AAD header tamper detection, backup rotation, live `sync` version conflict rejection, and end-to-end CLI stdio invocation.

@@ -1,4 +1,5 @@
 #include "setup_wizard.hpp"
+#include "password_manager_installer.hpp"
 #include "utils/terminal.hpp"
 #include "core/key_manager.hpp"
 #include "core/ssh_config.hpp"
@@ -8,9 +9,9 @@
 
 namespace smart_ssh::installer {
 
-setup_wizard_result setup_wizard::run_interactive_wizard() {
+setup_wizard_result setup_wizard::run_interactive_wizard(const std::filesystem::path& exe_dir) {
     setup_wizard_result res;
-    ui::print_header("SmartSSH First-Run Setup & Configuration Wizard");
+    ui::print_header("SmartSSH 2.0 Setup & Configuration Wizard");
 
     std::string address = ui::prompt("Enter Raspberry Pi Address / IP");
     if (address.empty()) address = "172.30.0.1";
@@ -92,6 +93,20 @@ setup_wizard_result setup_wizard::run_interactive_wizard() {
         } else {
             ui::print_warning("Could not auto-mount Shared Samba drive (verify Samba service or credentials).");
         }
+    }
+
+    ui::print_header("Step 4: Ephemeral Password Manager Module");
+    if (ui::confirm("Install Password Manager (RPi Vault Service + PC Hotkey Daemon)?", true)) {
+        auto pm_res = password_manager_installer::run_install(res.config_data, exe_dir);
+        res.config_data.custom_settings["password_manager_enabled"] = "true";
+        res.config_data.custom_settings["vault_mirror_path"] = pm_res.mirror_path;
+        res.config_data.custom_settings["daemon_hotkey"] = "Ctrl+Shift+L";
+        if (!pm_res.daemon_path.empty()) {
+            res.config_data.custom_settings["daemon_binary"] = pm_res.daemon_path;
+        }
+    } else {
+        res.config_data.custom_settings["password_manager_enabled"] = "false";
+        ui::print_info("Password Manager skipped. PC daemon will not be installed.");
     }
 
     res.config_data.is_configured = true;
