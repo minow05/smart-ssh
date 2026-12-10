@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(EngineeringDegreeProject VERSION 1.0.0 LANGUAGES CXX)
+project(smart-ssh VERSION 2.0.0 LANGUAGES CXX)
 
 # Set global C++20 Standard
 set(CMAKE_CXX_STANDARD 20)
@@ -21,8 +21,9 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-# Build options
-option(BUILD_CLIENT "Build Client C++ CLI Application" ON)
+# 2.0 Modular Build Options
+option(BUILD_CLI "Build smartssh-setup CLI Installer" ON)
+option(BUILD_AGENT "Build smartssh-pw-agent PC Hotkey Service" ON)
 option(BUILD_TESTS "Build Unit Tests" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy analysis during build" OFF)
 
@@ -36,7 +37,10 @@ if(ENABLE_CLANG_TIDY)
     endif()
 endif()
 
-# Add Client Application Subdirectory
-if(BUILD_CLIENT)
-    add_subdirectory(client)
+if(BUILD_CLI)
+    add_subdirectory(cli)
+endif()
+
+if(BUILD_AGENT)
+    add_subdirectory(agent)
 endif()

@@ -1,4 +1,4 @@
-# SmartSSH
+# smart-ssh
 
 **Thesis Title (PL):** *Implementacja systemu zdalnego dostępu do zasobów na platformie Raspberry Pi*  
 **Thesis Title (EN):** *Implementation of Remote Resource Access System on Raspberry Pi Platform*  
