@@ -10,16 +10,16 @@ All v1.0 infrastructure features (Ed25519 SSH key provisioning, automated RPi us
 
 ## 2. System Components
 
-### A. Setup Wizard (`cli/` → `smartssh-setup`, C++20)
+### A. Setup Wizard (`src/` → `smartssh-setup`, C++20)
 Launching `smartssh-setup` starts the interactive configuration wizard:
 1. **SSH Key Authentication & User Provisioning:** Generates an Ed25519 keypair, deploys the public key, or runs `create_user.sh` via admin SSH to provision a new RPi user.
 2. **Connection Verification:** Validates TCP/SSH reachability on port 22.
-3. **Samba User Shares:** Mounts the user's `Home` and global `shared` SMB shares.
+3. **Samba User Shares (`src/modules/samba/`):** Mounts the user's `Home` and global `shared` SMB shares.
 4. **Password Manager Module (Optional):**
    - Deploys `rpi/service/` to `~/.smartssh/service/` on the RPi and installs an isolated venv (`~/.smartssh/venv`) + executable wrapper (`~/.local/bin/smartssh-vault-service`).
    - Initializes a new encrypted vault (passing the Master Password strictly over an OS stdin pipe, never CLI arguments) or links an existing multi-device vault.
    - Saves a local encrypted failsafe mirror (`~/.smartssh/vault.enc.bak`).
-   - Installs `smartssh-pw-daemon` locally and registers it in OS autostart (Windows Registry `HKCU\...\Run`, Linux `systemd --user`, macOS `LaunchAgents`).
+   - Registers `smartssh-setup --daemon` in OS autostart (Windows Registry `HKCU\...\Run`, Linux `systemd --user`, macOS `LaunchAgents`).
 5. **Host Binding:** Saves `smartssh_config.cfg` and updates `~/.ssh/config`.
 
 ### B. Ephemeral RPi Vault Service (`rpi/service/smartssh_vault_service.py`, Python 3)
@@ -31,9 +31,10 @@ Launching `smartssh-setup` starts the interactive configuration wizard:
   - `sync` — accepts a client `vault_blob` only if its version is strictly greater than the server's current version and it authenticates with the Master Password.
   - `export-blob` — returns the encrypted `vault.enc` blob and current version for local mirroring / cold backups.
 
-### C. PC Background Daemon (`cli/src/daemon/` → `smartssh-setup --daemon`, C++20)
-- Built into the same `smartssh-setup` binary (`--daemon` mode) and registered in OS autostart only when the user enables the Password Manager module in the Setup Wizard.
-- Listens for a global hotkey (default `Ctrl+Shift+L`), identifies the active window (`app_id`), prompts for the Master Password, executes a one-shot ephemeral SSH call to `smartssh-vault-service get-or-create`, auto-types the password, updates the local encrypted mirror, and zeroes sensitive memory immediately.
+### C. Modular PC Services (`src/modules/`)
+- **Password Daemon (`src/modules/daemon/` → `smartssh-setup --daemon`):** Registered in OS autostart only when Password Manager is enabled in the Setup Wizard. Listens for a global hotkey (`Ctrl+Shift+L`), identifies the active window (`app_id`), prompts for the Master Password, executes a one-shot ephemeral SSH call to `smartssh-vault-service get-or-create`, auto-types the password, updates the local encrypted mirror, and zeroes sensitive memory immediately.
+- **Samba Manager (`src/modules/samba/`):** Cross-platform SMB share mounting, unmounting, and host resolution.
+- **Docker Manager (`src/modules/docker/`):** Skeleton module reserved for future RPi container hosting.
 
 ---
 

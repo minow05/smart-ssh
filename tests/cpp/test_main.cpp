@@ -2,6 +2,10 @@
 #include "core/ssh_config.hpp"
 #include "installer/feature_toggle.hpp"
 #include "installer/password_manager_installer.hpp"
+#include "modules/daemon/platform_autotype.hpp"
+#include "modules/daemon/vault_client.hpp"
+#include "modules/docker/docker_manager.hpp"
+#include "modules/samba/samba_manager.hpp"
 #include "utils/exec.hpp"
 
 #include <chrono>
@@ -128,6 +132,7 @@ void test_feature_flags_v2_defaults() {
     EXPECT_TRUE(flags.ssh_keys);
     EXPECT_TRUE(flags.samba_storage);
     EXPECT_TRUE(flags.password_manager);
+    EXPECT_TRUE(!flags.docker_hosting);
 }
 
 void test_password_manager_installer_paths() {
@@ -135,6 +140,64 @@ void test_password_manager_installer_paths() {
     auto daemon_dir = smart_ssh::installer::password_manager_installer::get_default_daemon_install_dir();
     EXPECT_TRUE(mirror.filename() == "vault.enc.bak");
     EXPECT_TRUE(!daemon_dir.empty());
+}
+
+void test_samba_module_host_resolution() {
+    smart_ssh::core::active_session sess;
+    sess.host_address = "minow.rpi";
+    EXPECT_TRUE(smart_ssh::modules::samba::resolve_samba_host(sess) == "172.30.0.1");
+
+    sess.host_address = "192.168.1.50";
+    EXPECT_TRUE(smart_ssh::modules::samba::resolve_samba_host(sess) == "192.168.1.50");
+}
+
+void test_docker_module_skeleton() {
+    smart_ssh::core::app_config_data cfg;
+    EXPECT_TRUE(!smart_ssh::modules::docker::docker_manager::is_remote_docker_available(cfg));
+    EXPECT_TRUE(smart_ssh::modules::docker::docker_manager::list_containers(cfg).empty());
+}
+
+void test_daemon_normalize_app_id() {
+    EXPECT_TRUE(smart_ssh::daemon::normalize_app_id("C:\\Program Files\\Google\\Chrome\\chrome.exe",
+                                                    "Sign in to GitHub - GitHub - Google Chrome") == "chrome:github");
+    EXPECT_TRUE(smart_ssh::daemon::normalize_app_id("firefox", "Discord — Mozilla Firefox") == "firefox:discord");
+    EXPECT_TRUE(smart_ssh::daemon::normalize_app_id("Steam.exe", "Steam Login") == "steam");
+    EXPECT_TRUE(smart_ssh::daemon::normalize_app_id("", "") == "app");
+}
+
+void test_daemon_base64_and_mirror_header() {
+    auto tmp = make_temp_dir("mirror");
+    auto mirror_path = tmp / "vault.enc.bak";
+
+    // Build a synthetic SMV2 blob (48-byte header + 16-byte tag) with version = 42
+    std::vector<unsigned char> blob(64, 0xAB);
+    blob[0] = 'S'; blob[1] = 'M'; blob[2] = 'V'; blob[3] = '2';
+    blob[4] = 0; blob[5] = 1; // format v1
+    for (int i = 6; i < 13; ++i) blob[static_cast<std::size_t>(i)] = 0;
+    blob[13] = 42; // monotonic vault_version = 42
+
+    std::string b64 = smart_ssh::daemon::vault_client::base64_encode(blob);
+    auto decoded = smart_ssh::daemon::vault_client::base64_decode(b64);
+    EXPECT_TRUE(decoded == blob);
+
+    EXPECT_TRUE(smart_ssh::daemon::vault_client::save_encrypted_mirror(b64, mirror_path));
+    auto ver = smart_ssh::daemon::vault_client::read_local_vault_version(mirror_path);
+    EXPECT_TRUE(ver.has_value());
+    EXPECT_TRUE(*ver == 42);
+
+    // Reject non-SMV2 blobs
+    std::vector<unsigned char> bad(64, 0x00);
+    EXPECT_TRUE(!smart_ssh::daemon::vault_client::save_encrypted_mirror(
+        smart_ssh::daemon::vault_client::base64_encode(bad), mirror_path));
+
+    std::filesystem::remove_all(tmp);
+}
+
+void test_daemon_scoped_secret() {
+    smart_ssh::daemon::scoped_secret s("TransientMasterPass!");
+    EXPECT_TRUE(!s.value.empty());
+    smart_ssh::utils::secure_zero(s.value);
+    EXPECT_TRUE(s.value.empty());
 }
 
 } // namespace
@@ -147,6 +210,11 @@ int main() {
     run_test("core::ssh_config_roundtrip", test_ssh_config_roundtrip);
     run_test("installer::feature_flags_v2_defaults", test_feature_flags_v2_defaults);
     run_test("installer::password_manager_installer_paths", test_password_manager_installer_paths);
+    run_test("modules::samba::resolve_samba_host", test_samba_module_host_resolution);
+    run_test("modules::docker::skeleton", test_docker_module_skeleton);
+    run_test("modules::daemon::normalize_app_id", test_daemon_normalize_app_id);
+    run_test("modules::daemon::base64_and_mirror_header", test_daemon_base64_and_mirror_header);
+    run_test("modules::daemon::scoped_secret", test_daemon_scoped_secret);
 
     std::cout << "\nC++ unit tests summary: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

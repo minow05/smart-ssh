@@ -22,7 +22,7 @@ else()
 endif()
 
 # 2.0 Build Options
-option(BUILD_CLI "Build smartssh-setup CLI & Daemon binary" ON)
+option(BUILD_APP "Build smartssh-setup binary" ON)
 option(BUILD_TESTS "Build Unit Tests" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy analysis during build" OFF)
 
@@ -36,8 +36,8 @@ if(ENABLE_CLANG_TIDY)
     endif()
 endif()
 
-if(BUILD_CLI)
-    add_subdirectory(cli)
+if(BUILD_APP)
+    add_subdirectory(src)
 endif()
 
 if(BUILD_TESTS)

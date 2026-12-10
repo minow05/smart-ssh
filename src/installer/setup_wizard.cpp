@@ -4,7 +4,7 @@
 #include "core/key_manager.hpp"
 #include "core/ssh_config.hpp"
 #include "core/connection_manager.hpp"
-#include "core/system_operations.hpp"
+#include "modules/samba/samba_manager.hpp"
 #include <iostream>
 
 namespace smart_ssh::installer {
@@ -73,21 +73,21 @@ setup_wizard_result setup_wizard::run_interactive_wizard(const std::filesystem::
         smb_sess.user = username;
         smb_sess.port = 22;
 
-        std::string home_mnt = core::get_mounted_samba_path(smb_sess, username);
-        std::string shared_mnt = core::get_mounted_samba_path(smb_sess, "shared");
+        std::string home_mnt = modules::samba::get_mounted_samba_path(smb_sess, username);
+        std::string shared_mnt = modules::samba::get_mounted_samba_path(smb_sess, "shared");
 
         if ((home_mnt.empty() || shared_mnt.empty()) && samba_pass.empty()) {
             samba_pass = ui::prompt_password("Enter Samba password for '" + username + "' (leave empty to use OS credentials)");
         }
 
-        home_mnt = core::mount_samba_share(smb_sess, username, samba_pass);
+        home_mnt = modules::samba::mount_samba_share(smb_sess, username, samba_pass);
         if (!home_mnt.empty()) {
             ui::print_success("Home Samba drive mounted at: " + home_mnt);
         } else {
             ui::print_warning("Could not auto-mount Home Samba drive (verify Samba service or credentials).");
         }
 
-        shared_mnt = core::mount_samba_share(smb_sess, "shared", samba_pass);
+        shared_mnt = modules::samba::mount_samba_share(smb_sess, "shared", samba_pass);
         if (!shared_mnt.empty()) {
             ui::print_success("Shared Samba drive mounted at: " + shared_mnt);
         } else {

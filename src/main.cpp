@@ -1,9 +1,10 @@
 #include "core/configuration.hpp"
-#include "daemon/password_daemon.hpp"
 #include "installer/setup_wizard.hpp"
+#include "modules/daemon/password_daemon.hpp"
 
 #include <filesystem>
 #include <iostream>
+#include <string>
 #include <string_view>
 
 int main(int argc, char* argv[]) {
@@ -16,13 +17,22 @@ int main(int argc, char* argv[]) {
         if (arg == "--help" || arg == "-h") {
             std::cout << "smart-ssh 2.0 — Setup Wizard & Ephemeral Password Daemon\n"
                       << "Usage:\n"
-                      << "  smartssh-setup             Launch interactive Setup Wizard\n"
-                      << "  smartssh-setup --daemon    Run background hotkey password daemon\n"
-                      << "  smartssh-setup --version   Show version\n";
+                      << "  smartssh-setup               Launch interactive Setup Wizard\n"
+                      << "  smartssh-setup --daemon      Run background hotkey daemon (Ctrl+Shift+L)\n"
+                      << "  smartssh-setup --pull [app]  One-shot ephemeral pull & Auto-Type\n"
+                      << "  smartssh-setup --sync        Sync local failsafe mirror back to RPi\n"
+                      << "  smartssh-setup --version     Show version\n";
             return 0;
         }
         if (arg == "--daemon") {
             return smart_ssh::daemon::run_password_daemon();
+        }
+        if (arg == "--pull") {
+            std::string explicit_app = (argc > 2 && argv[2] != nullptr) ? std::string(argv[2]) : "";
+            return smart_ssh::daemon::run_single_pull(explicit_app);
+        }
+        if (arg == "--sync") {
+            return smart_ssh::daemon::run_live_sync();
         }
     }
 

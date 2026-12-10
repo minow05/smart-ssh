@@ -13,7 +13,3 @@ target_include_directories(smartssh_core PUBLIC
 target_link_libraries(smartssh_core PUBLIC
     smartssh_utils
 )
-
-if(WIN32)
-    target_link_libraries(smartssh_core PUBLIC mpr)
-endif()

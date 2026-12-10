@@ -9,6 +9,7 @@ target_include_directories(smartssh_installer PUBLIC
 )
 
 target_link_libraries(smartssh_installer PUBLIC
+    smartssh_modules
     smartssh_core
     smartssh_utils
 )
