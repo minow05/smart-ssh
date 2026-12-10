@@ -86,12 +86,14 @@ Compiled binary is placed in `build/out/`:
 
 ## Running Tests
 
-All C++ and Python unit tests live in [tests/](tests/) and are registered with CTest:
+All C++ (**GoogleTest v1.14.0**) and Python RPi vault tests live in [tests/](tests/) and run via the testing script (using the shared `build/` directory):
 
 ```powershell
-# Run full suite via CTest
-ctest --test-dir build -C Debug --output-on-failure
+# Windows PowerShell
+.\tests\run_tests.ps1
+```
 
-# Or run Python RPi vault tests directly
-python -m unittest discover -s tests/rpi -v
+```bash
+# Linux / macOS
+./tests/run_tests.sh
 ```
