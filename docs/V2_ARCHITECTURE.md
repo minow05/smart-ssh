@@ -19,13 +19,13 @@ The CLI Setup Wizard (`smartssh-setup`) installs and configures independent modu
 - **RPi Watchdog:** Preserves systemd self-healing for `smbd`, `zerotier`, and `dnsmasq`.
 
 ### Module 2: Ephemeral Password Manager (New in v2.0)
-- **PC Background Service (`smartssh-pw-agent`, C++):**
+- **PC Background Daemon (`smartssh-pw-daemon`, C++):**
   - Registers a **global hotkey** (e.g., `Ctrl+Shift+L`).
   - Detects the active application (`app_id` from process name / window title).
   - Prompts for the user's **Master Password** (minimal secure prompt; never cached to disk).
-  - Executes a **one-shot ephemeral SSH call** to the RPi vault daemon.
+  - Executes a **one-shot ephemeral SSH call** to the RPi vault service.
   - Injects the returned password via **Auto-Type** (simulated keystrokes, avoiding the system clipboard) and immediately zeroes all sensitive buffers in RAM.
-- **RPi Vault Engine (`smartssh-vault`, Python + C++ crypto/helper):**
+- **RPi Vault Service (`smartssh-vault-service`, Python + C++ crypto/helper):**
   - Per-user encrypted vault stored at `/home/<user>/.smartssh/vault.enc` (`chmod 600`).
   - Invoked **only on demand** via SSH forced-command or dedicated executable — **no persistent daemon, no open ports, no long-lived unlocked state**.
 
@@ -81,12 +81,12 @@ User presses Global Hotkey (e.g., Ctrl+Shift+L)
 ## 5. Planned Repository Structure (2.0)
 
 ```text
-engineering_degree/
+smart-ssh/
 ├── cli/                  # C++ Cross-platform CLI Setup Wizard (smartssh-setup)
-├── agent/                # C++ PC Background Hotkey & Auto-Type Service (smartssh-pw-agent)
+├── daemon/               # C++ PC Background Hotkey & Auto-Type Daemon (smartssh-pw-daemon)
 ├── rpi/
 │   ├── scripts/          # Existing v1.0 provisioning & watchdog scripts (create_user.sh, etc.)
-│   └── vault/            # Python + C++ RPi Ephemeral Vault Engine (smartssh-vault)
+│   └── service/          # Python + C++ RPi Ephemeral Vault Service (smartssh-vault-service)
 ├── docs/
 │   └── V2_ARCHITECTURE.md
 └── CMakeLists.txt

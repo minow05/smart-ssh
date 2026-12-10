@@ -23,7 +23,7 @@ endif()
 
 # 2.0 Modular Build Options
 option(BUILD_CLI "Build smartssh-setup CLI Installer" ON)
-option(BUILD_AGENT "Build smartssh-pw-agent PC Hotkey Service" ON)
+option(BUILD_DAEMON "Build smartssh-pw-daemon PC Hotkey Daemon" ON)
 option(BUILD_TESTS "Build Unit Tests" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy analysis during build" OFF)
 
@@ -41,6 +41,6 @@ if(BUILD_CLI)
     add_subdirectory(cli)
 endif()
 
-if(BUILD_AGENT)
-    add_subdirectory(agent)
+if(BUILD_DAEMON)
+    add_subdirectory(daemon)
 endif()
