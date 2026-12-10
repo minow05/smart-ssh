@@ -3,7 +3,6 @@ add_library(smartssh_core STATIC
     connection_manager.cpp
     key_manager.cpp
     ssh_config.cpp
-    system_operations.cpp
 )
 
 target_include_directories(smartssh_core PUBLIC

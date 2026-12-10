@@ -1,6 +1,7 @@
 #include "core/configuration.hpp"
 #include "installer/setup_wizard.hpp"
 #include "modules/daemon/password_daemon.hpp"
+#include "utils/terminal.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -36,6 +37,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    smart_ssh::ui::init_terminal();
+
     std::error_code ec;
     std::filesystem::path self_exe;
     if (argc > 0 && argv[0] != nullptr) {
@@ -44,15 +47,19 @@ int main(int argc, char* argv[]) {
 
     auto result = smart_ssh::installer::setup_wizard::run_interactive_wizard(self_exe);
     if (!result.success) {
-        std::cerr << "Setup wizard failed: " << result.error_message << "\n";
+        smart_ssh::ui::print_error("Setup wizard failed: " + result.error_message);
+        smart_ssh::ui::wait_for_key("Press any key to close the window...");
         return 1;
     }
 
     smart_ssh::core::configuration app_config;
     if (!smart_ssh::installer::setup_wizard::configure_and_bind_host(result.config_data, app_config)) {
-        std::cerr << "Failed to configure and bind host.\n";
+        smart_ssh::ui::print_error("Failed to configure and bind host.");
+        smart_ssh::ui::wait_for_key("Press any key to close the window...");
         return 1;
     }
 
+    smart_ssh::ui::print_success("SmartSSH 2.0 setup completed successfully!");
+    smart_ssh::ui::wait_for_key("Press any key to finish and close the window...");
     return 0;
 }

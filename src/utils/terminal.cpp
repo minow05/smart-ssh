@@ -113,8 +113,8 @@ char read_key_immediate() {
 #endif
 }
 
-void wait_for_key() {
-    std::cout << color::gray << "\nPress any key to continue..." << color::reset;
+void wait_for_key(const std::string& message) {
+    std::cout << color::gray << "\n" << message << color::reset;
     std::cout.flush();
     (void)read_key_immediate();
     std::cout << "\n";

@@ -8,6 +8,13 @@
 #include <sstream>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace smart_ssh::installer {
 
 namespace {
@@ -287,6 +294,19 @@ bool password_manager_installer::install_local_daemon(const std::filesystem::pat
     if (reg_res.exit_code != 0) {
         ui::print_warning("Binary copied, but failed to register Windows startup key: " + reg_res.stdout_str);
         return false;
+    }
+
+    // Start the background daemon immediately (detached, no console window)
+    STARTUPINFOA si{};
+    si.cb = sizeof(STARTUPINFOA);
+    PROCESS_INFORMATION pi{};
+    std::string launch_cmd = "\"" + dest_path.string() + "\" --daemon";
+    std::vector<char> mutable_cmd(launch_cmd.begin(), launch_cmd.end());
+    mutable_cmd.push_back('\0');
+    if (CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                       DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
     }
     return true;
 #elif defined(__APPLE__)
